@@ -227,7 +227,16 @@ Keep credentials outside version control. Dependency installation alone cannot r
 - Evaluate database connection reuse and asynchronous HTTP calls under controlled concurrency.
 - Track prediction coverage alongside function-level success. Model accuracy is outside this repository's scope.
 
-[Transit Control Tower — Team Project](https://github.com/transit-control-tower) provides wider context and includes subsequent reconstruction work. This repository documents my selected implementations independently of the team's merge status.
+## Related Project
+
+### [Transit Control Tower — Team Project](https://github.com/transit-control-tower)
+
+The team organization provides additional context on the congestion prediction system, data sources, and subsequent development.
+
+> **Access Note**  
+> The original team source repository is private. Some links within the organization may require access.
+>
+> My selected pipeline implementations are publicly available in the [Repository Structure](#repository-structure) section above.
 
 ---
 
