@@ -1,10 +1,10 @@
 # Real-Time Transit Congestion Prediction & Decision Support
 
-### Azure Streaming Pipeline, Parallel ML Inference & Automated Alerts
+### Azure Streaming Pipeline with 5-Minute Aggregations, Concurrent ML Inference, and Automated Alerts
 
 **2026 · Microsoft Data School · Team Project**
 
-An Azure-based MVP for processing bus and subway observations around Jamsil, Seoul, generating congestion predictions and notifying operators when passenger activity crosses a threshold.
+This Azure-based MVP processes bus and subway data around Jamsil, Seoul. It generates congestion predictions and sends alerts when passenger activity reaches a predefined threshold.
 
 `Azure Functions` `Event Hubs` `Stream Analytics` `Azure ML` `PostgreSQL` `Python`
 
@@ -18,13 +18,15 @@ An Azure-based MVP for processing bus and subway observations around Jamsil, Seo
 
 [Architecture](#architecture) · [My contributions](#my-contributions) · [Implementation](#implementation) · [Performance](#performance-observations) · [Source code](#repository-structure)
 
-> **Implementation history** · I developed the original inference pipeline during the Microsoft Data School project in August 2026. Selected components were consolidated and reorganized in October 2026. This snapshot may differ from the original deployment.
+> **Project timeline** · I developed the original inference pipeline during Microsoft Data School in August 2026. I reorganized selected components in October 2026. The current repository may differ from the original deployment.
 
 ## Overview
 
-Weather, nearby events and commuting patterns can change passenger demand around a major transit hub. Our team explored how streaming observations, predictions and threshold alerts could support operators.
+Weather, nearby events, and commuting patterns can affect passenger demand. Our team explored how streaming data, congestion predictions, and automated alerts could help transit operators make decisions.
 
-This repository includes selected collection scripts, stream processing queries and two Azure Functions. The broader team developed the models, dashboard and RAG-based decision support. Event publication, cloud provisioning and trained models require separate resources.
+This repository contains selected data collection scripts, Stream Analytics queries, and two Azure Functions. Other team members developed the machine learning models, dashboard, and decision support tool using retrieval-augmented generation (RAG).
+
+Publishing events, provisioning cloud resources, and running the trained models require separate setup.
 
 ## Architecture
 
@@ -56,24 +58,26 @@ classDef style5 fill:#F1F5F9,stroke:#64748B,color:#1E293B
 class S,TS style5
 ```
 
-The prediction path uses weather, event and holiday context. The alert path evaluates observed subway activity independently of model availability. Dashed lines indicate external setup or contextual dependencies.
+The prediction pipeline uses weather, event, and holiday data to prepare model inputs. The alert pipeline checks observed subway activity independently, so it can send alerts even when prediction models are unavailable. Dashed lines show external setup or data dependencies.
 
 ## My contributions
 
-- Implemented the HTTP-triggered prediction workflow, feature preparation, PostgreSQL integration and result persistence.
-- Integrated six Azure ML endpoint configurations and used bounded concurrency for independent requests.
-- Tracked results against their original jobs and handled individual endpoint errors.
-- Developed the subway notification function and investigated inference duration using Application Insights.
+- Built an HTTP-triggered Azure Function for congestion prediction.
+- Prepared model inputs and saved prediction results to PostgreSQL.
+- Integrated six Azure ML endpoint configurations and limited concurrent requests.
+- Tracked results for each prediction job and handled individual model request failures.
+- Developed the subway alert function.
+- Investigated execution time using Application Insights.
 
 ## Implementation
 
 ### Real-time collection
 
-The [collection script](data_collection/realtime/realtime_collection.py) extracts bus and subway data from the Seoul City Data API XML response. The script demonstrates extraction and preparation. Publishing events to Event Hubs requires separate integration.
+The [collection script](data_collection/realtime/realtime_collection.py) reads bus and subway data from the Seoul City Data API and extracts the required fields from XML responses. Publishing events to Azure Event Hubs requires additional integration.
 
 ### Stream processing
 
-The [Stream Analytics query](stream_analytics/SA_Query.sql) groups transit events by source, location and transport type in five-minute tumbling windows using event time.
+The [Stream Analytics query](stream_analytics/SA_Query.sql) groups events by source, location, and transport type in five-minute tumbling windows based on event time.
 
 | Output | Purpose |
 |---|---|
@@ -82,13 +86,18 @@ The [Stream Analytics query](stream_analytics/SA_Query.sql) groups transit event
 | `predict-traffic` | Supply aggregated records for inference |
 | `subway-alert` | Forward subway windows meeting the alert condition |
 
-The project query triggers when combined subway boarding and alighting counts reach 500 in a window. This is a project configuration without operational safety validation.
+The query triggers an alert when the combined number of subway boardings and exits reaches 500 within a window. The team chose this threshold for the project. It was not validated for operational safety decisions.
 
 ### Inference function
 
 [View the Python implementation](functions/inference/function_app.py) · Route `predict_traffic`
 
-Each transport type has endpoint configurations for the current period, one hour ahead and two hours ahead. The function creates jobs for the relevant observations and horizons.
+Each transport type has three prediction horizons. The function creates prediction jobs based on incoming observations and the required horizons.
+
+| Transport | Prediction horizons |
+|---|---|
+| Bus | Current window, +1 hour, +2 hours |
+| Subway | Current window, +1 hour, +2 hours |
 
 | Function | Responsibility |
 |---|---|
@@ -103,13 +112,13 @@ Each transport type has endpoint configurations for the current period, one hour
 
 [View the notification implementation](functions/alert/function_app.py) · Route `subway_alert`
 
-Stream Analytics evaluates the threshold. The alert function formats the event and sends it to Microsoft Teams with a ten-second request timeout. Inference and alerting have separate configurations and dependencies.
+Azure Stream Analytics checks the passenger threshold. An Azure Function formats the alert and sends it to Microsoft Teams with a ten-second request timeout. Inference and alerts use separate settings and dependencies.
 
 ## Engineering challenges and design decisions
 
-### 1. Overlapping independent HTTP requests
+### 1. Running independent model requests concurrently
 
-Sequential model calls accumulate network waiting time. I used Python's `ThreadPoolExecutor` to overlap independent HTTP calls while retaining the synchronous request implementation.
+Calling each model sequentially adds network waiting time to the total runtime. I used Python's `ThreadPoolExecutor` to run independent HTTP requests concurrently while keeping the synchronous request code.
 
 ```mermaid
 flowchart TB
@@ -143,17 +152,19 @@ classDef style4 fill:#FEE2E2,stroke:#DC2626,color:#7F1D1D
 class J style4
 ```
 
-The diagram illustrates the six endpoint configurations. Job count varies with the input batch. The worker limit is `min(6, len(prediction_jobs))` per invocation. Each model request uses a 30-second timeout.
+The diagram shows six endpoint configurations. The number of jobs depends on the input batch. Each function invocation limits workers to `min(6, len(prediction_jobs))`. Each model request has a 30-second timeout.
 
-With enough workers, independent calls can approach the duration of the slowest call plus overhead. More simultaneous connections can also increase throttling. Multiple function instances can exceed six requests in aggregate.
+With enough workers, the total time for independent calls can approach the slowest call plus overhead. More connections can increase throttling. Multiple function instances can send more than six requests in total.
 
-### 2. Batch database lookups
+### 2. Reducing repeated database lookups
 
-Weather, event and holiday data can be shared across several predictions. I collected the required locations and dates before submitting jobs, then reused lookup results during feature preparation. This avoids repeated lookup opportunities but requires careful date alignment and handling of missing context. I did not measure the database change in isolation.
+Several predictions can use the same weather, event, and holiday data. I collected the required locations and dates before starting prediction jobs and reused the lookup results when preparing model inputs.
+
+This reduced repeated database lookups. The pipeline still needed to match predictions with the correct dates and handle missing data. I did not measure the database optimization separately.
 
 ### 3. Handling partial failures
 
-I used `as_completed()` to collect results and associated each future with its original location, transport type and horizon. An endpoint error is recorded for that job while other requests continue.
+I used `as_completed()` to collect results as each request finished. Each result stayed linked to its original location, transport type, and prediction horizon. When a request failed, the function recorded the error for that job and continued processing other jobs.
 
 | Outcome | Current behavior |
 |---|---|
@@ -162,26 +173,28 @@ I used `as_completed()` to collect results and associated each future with its o
 | All calls fail | No valid predictions are saved |
 | Unhandled pipeline error | Return an HTTP error response |
 
-**Known limitation.** An HTTP success response can accompany failed model jobs, including a batch with zero saved predictions. Service monitoring should compare the number of jobs with the number of saved results. Future work includes explicit partial-failure responses, sanitized error reporting and retry-safe persistence.
+> **Known limitation** · The function can return HTTP 200 even when prediction jobs fail, including a batch with no saved predictions.
+>
+> Monitoring should compare the number of prediction jobs with the number of results saved to PostgreSQL.
 
 ### 4. Keeping alerts independent
 
-A threshold alert relies on observed activity and can be delivered without waiting for predictions. Separate function applications isolate dependencies but require separate deployment settings and monitoring.
+The alert function uses observed passenger activity. It does not need to wait for model predictions. Separate function applications help isolate dependencies. They also require separate configuration and monitoring.
 
 ## Performance observations
 
-I compared two historical Application Insights samples.
+I compared two sets of historical execution records from Application Insights.
 
-| Invocation pattern | Requests | Average duration |
+| Execution model | Observations | Average duration |
 |---|---:|---:|
 | Sequential | 12 | 3,931.2 ms |
 | Concurrent | 11 | 1,380.7 ms |
 
-The concurrent sample had a **64.9% lower average duration**. The samples cover different time periods. Payload sizes, job counts, cold starts, endpoint load, database latency, network conditions and code changes were uncontrolled. An additional historical observation could not be tied reliably to a code version.
+The concurrent runs had a lower average duration. The samples came from different periods. Input size, job count, cold starts, endpoint load, database latency, network conditions, and code changes were not controlled. I could not reliably link one additional historical observation to a code version.
 
-The difference cannot be attributed exclusively to concurrency or used as a benchmark of this repository snapshot.
+These observations cannot isolate the effect of concurrency or establish the performance of the current repository.
 
-A follow-up experiment would replay identical payloads, separate warm and cold starts, and compare median and P95 durations, endpoint latency, database time, failure rate and prediction coverage. The original resources are no longer available.
+A follow-up benchmark would replay identical inputs, separate warm and cold starts, and compare median and P95 runtimes, endpoint latency, database time, failure rates, and the share of jobs with saved predictions. The original cloud resources are no longer available.
 
 ## Repository structure
 
@@ -218,25 +231,28 @@ Inference uses Azure Functions, psycopg2-binary, python-dotenv and requests. Ale
 | Microsoft Teams | Notification integration |
 | Collection | Seoul public data API access |
 
-Keep credentials outside version control. Dependency installation alone cannot reproduce the original deployment.
+Keep credentials outside version control. Installing dependencies alone does not reproduce the original deployment. The project also requires external Azure resources and trained models.
 
 ## Limitations and next steps
 
 - Test timestamps, units, duplicates and missing values across stream windows and model inputs.
 - Use synthetic event fixtures and mock endpoint responses for regression tests.
 - Evaluate database connection reuse and asynchronous HTTP calls under controlled concurrency.
-- Track prediction coverage alongside function-level success. Model accuracy is outside this repository's scope.
+- Compare the number of prediction jobs with saved results alongside function-level success. Model accuracy is outside this repository's scope.
+- Report partial failures explicitly and keep sensitive error details out of external responses.
+- Prevent duplicate writes during retries.
+- Run controlled performance benchmarks.
 
 ## Related Project
 
 ### [Transit Control Tower — Team Project](https://github.com/transit-control-tower)
 
-The team organization provides additional context on the congestion prediction system, data sources, and subsequent development.
+The team organization provides more information about the congestion prediction system, data sources, and subsequent work.
 
 > **Access Note**  
-> The original team source repository is private. Some links within the organization may require access.
+> The original team repository is private. Some links may require access.
 >
-> My selected pipeline implementations are publicly available in the [Repository Structure](#repository-structure) section above.
+> My selected pipeline implementations are available in the [Repository Structure](#repository-structure) section above.
 
 ---
 
