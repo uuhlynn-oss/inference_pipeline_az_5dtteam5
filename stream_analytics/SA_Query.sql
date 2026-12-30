@@ -11,7 +11,7 @@ SELECT
     CAST(
     	SUM(TRY_CAST(boarding AS bigint) 
     	+ TRY_CAST(alighting AS bigint))AS bigint) AS traffic_sum_5m,
-    CAST(SUM(TRY_CAST(boarding AS bigint))AS bigint AS boarding_sum_5m,
+    CAST(SUM(TRY_CAST(boarding AS bigint)) AS bigint) AS boarding_sum_5m,
     CAST(SUM(TRY_CAST(alighting AS bigint))AS bigint) AS alighting_sum_5m
 INTO [observation-5m-postgres]
 FROM [eh_raw]
